@@ -33,6 +33,24 @@ require "spec_helper"
 # own literal assertions hold under real sink-aware routing; Decision 8's
 # independence is separately and explicitly proven by
 # "console and file levels route independently per Decision 8" below.
+
+# point-02 review: own frames are found by PATH, never by method label.
+# A wrapper method named exactly like a log method, in a NON-logger file, must
+# not be mistaken for a logger frame (levels_back: 1 stamps the wrapper's own
+# caller); an application method whose name clashes with a level is still
+# stamped.
+class LoggerFixtureAppLog
+  def self.info(message)
+    Tina4::Log.info(message, levels_back: 1) # stamp my caller, not me
+  end
+end
+
+class LoggerFixtureApp
+  def self.error
+    Tina4::Log.info("named like a level")
+  end
+end
+
 RSpec.describe "the structured logger shared-fixture contract" do
   # File.realpath resolves the /var -> /private/var symlink on macOS so this
   # matches what Dir.pwd reports after chdir (Log resolves paths from the
@@ -462,6 +480,76 @@ RSpec.describe "the structured logger shared-fixture contract" do
 
   def log_off_the_top
     Tina4::Log.info("off the top", levels_back: 999)
+  end
+
+  def take_a_chance
+    LoggerFixtureAppLog.info("through a same-named wrapper")
+  end
+
+  def w1(message)
+    Tina4::Log.info(message, levels_back: 3)
+  end
+
+  def w2(message)
+    w1(message)
+  end
+
+  def w3(message)
+    w2(message)
+  end
+
+  def gimme
+    w3("deep")
+  end
+
+  def super_trouper
+    Tina4::Log.info("negative depth", levels_back: -3)
+  end
+
+  def dancing_queen
+    Tina4::Log.info("payload", { "levels_back" => 7 })
+  end
+
+  it "a wrapper method named like a log method is not a logger frame" do
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    take_a_chance
+    entry = JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+    expect(entry["function"]).to eq("take_a_chance") # the wrapper's caller
+    expect(entry["function"]).not_to eq("info")      # not the wrapper method itself
+  end
+
+  it "an application function named like a log method is still stamped" do
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    LoggerFixtureApp.error
+    entry = JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+    expect(entry["function"]).to eq("error") # stamped, not skipped as a logger frame
+  end
+
+  it "caller depth counts several real wrapper frames" do
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    gimme
+    entry = JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+    expect(entry["function"]).to eq("gimme") # three application frames skipped
+  end
+
+  it "a negative caller depth names the direct caller" do
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    super_trouper
+    entry = JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+    expect(entry["function"]).to eq("super_trouper") # direct caller, never dropped
+  end
+
+  it "a context field named levels_back stays data" do
+    ENV["TINA4_LOG_FUNC"] = "true"
+    Tina4::Log.configure(format: "json", output: "file", log_dir: tmpdir)
+    dancing_queen
+    entry = JSON.parse(lines_of(File.join(tmpdir, "tina4.log")).first)
+    expect(entry["function"]).to eq("dancing_queen") # the field did not shift the frame
+    expect(entry["context"]["levels_back"]).to eq(7) # preserved as data
   end
 
   it "native scalar messages use json spelling" do

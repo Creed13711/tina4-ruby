@@ -425,20 +425,25 @@ module Tina4
 
       # ── caller capture (Decision 16) ─────────────────────────────────
 
-      OWN_FRAMES = %w[resolve_caller_name build_event emit debug info warning error critical].freeze
       NOISE_FRAME_RE = /\A(?:block(?: \(\d+ levels\))? in |<top \(required\)>|<main>)/.freeze
 
       def resolve_caller_name(levels_back = 0)
-        # OWN_FRAMES (and noise frames) are always skipped. `levels_back` then
-        # skips that many ADDITIONAL application frames above the direct caller,
-        # so a logging wrapper can pass levels_back: 1 and have the log name its
-        # own caller. Walking past the top yields nil, never an error. Default 0
-        # keeps the original behaviour.
-        skip = levels_back.positive? ? levels_back : 0
-        locs = caller_locations(2, 16 + skip) || []
+        # The logger's own frames - every frame defined in this file - are always
+        # skipped, identified by PATH rather than by method label, so an
+        # application wrapper method itself named info/error is never mistaken for
+        # a logger frame. `levels_back` then skips that many ADDITIONAL application
+        # frames above the direct caller, so a logging wrapper can pass
+        # levels_back: 1 and have the log name its own caller. A non-integer or
+        # non-positive value is treated as 0 and the caller name is still
+        # resolved, never dropped. Walking past the top yields nil, never an
+        # error. Default 0 keeps the original behaviour.
+        skip = levels_back.is_a?(Integer) && levels_back.positive? ? levels_back : 0
+        own_file = File.expand_path(__FILE__)
+        locs = caller_locations(1, 64 + skip) || []
         locs.each do |loc|
+          next if File.expand_path(loc.path.to_s) == own_file
+
           label = loc.base_label.to_s
-          next if OWN_FRAMES.include?(label)
           next if label.empty? || NOISE_FRAME_RE.match?(label)
 
           if skip.positive?
